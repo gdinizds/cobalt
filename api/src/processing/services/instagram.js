@@ -15,6 +15,8 @@ const mobileHeaders = {
     "x-ig-app-locale": "en_US",
     "x-ig-device-locale": "en_US",
     "x-ig-mapped-locale": "en_US",
+    // without the app id Instagram answers logged-in requests with challenge_required
+    "x-ig-app-id": "936619743392459",
     "user-agent": "Instagram 275.0.0.27.98 Android (33/13; 280dpi; 720x1423; Xiaomi; Redmi 7; onclite; qcom; en_US; 458229237)",
     "accept-language": "en-US",
     "x-fb-http-engine": "Liger",

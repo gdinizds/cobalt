@@ -74,10 +74,13 @@ async function handleChunkedStream(streamInfo, res) {
             } else break;
         }
 
-        const size = BigInt(req.headers.get('content-length'));
+        const contentLength = req.headers.get('content-length');
+        const size = contentLength ? BigInt(contentLength) : 0n;
 
         if (req.status !== 200 || !size) {
-            return cleanup();
+            streamInfo.chunkedFallback = true;
+            console.warn(`[cobalt] ${streamInfo.service} HEAD fallback: status=${req.status} contentLength=${contentLength || "unknown"}`);
+            return handleGenericStream(streamInfo, res);
         }
 
         const generator = readChunks(streamInfo, size);
@@ -98,7 +101,12 @@ async function handleChunkedStream(streamInfo, res) {
 
         pipe(stream, res, cleanup);
     } catch {
-        cleanup();
+        if (signal.aborted) {
+            return cleanup();
+        }
+        streamInfo.chunkedFallback = true;
+        console.warn(`[cobalt] ${streamInfo.service} HEAD fallback: request failed`);
+        return handleGenericStream(streamInfo, res);
     }
 }
 
@@ -109,13 +117,21 @@ async function handleGenericStream(streamInfo, res) {
     try {
         const fileResponse = await request(streamInfo.url, {
             headers: {
-                ...Object.fromEntries(streamInfo.headers),
+                ...getHeaders(streamInfo.service),
+                ...Object.fromEntries(streamInfo.headers || []),
+                ...(streamInfo.chunkedFallback && streamInfo.service === "youtube"
+                    ? { Range: "bytes=0-" }
+                    : {}),
                 host: undefined
             },
             dispatcher: streamInfo.dispatcher,
             signal,
             maxRedirections: 16
         });
+
+        if (streamInfo.chunkedFallback) {
+            console.warn(`[cobalt] ${streamInfo.service} fallback GET: status=${fileResponse.statusCode} contentLength=${fileResponse.headers["content-length"] || "unknown"} contentRange=${fileResponse.headers["content-range"] || "unknown"}`);
+        }
 
         res.status(fileResponse.statusCode);
         fileResponse.body.on('error', () => {});
@@ -138,6 +154,9 @@ async function handleGenericStream(streamInfo, res) {
             pipe(fileResponse.body, res, cleanup);
         }
     } catch {
+        if (streamInfo.chunkedFallback && !res.headersSent) {
+            res.status(502);
+        }
         closeRequest(streamInfo.controller);
         cleanup();
     }
