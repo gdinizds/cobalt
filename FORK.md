@@ -1,0 +1,28 @@
+# gdinizds/cobalt
+
+Fork of [imputnet/cobalt](https://github.com/imputnet/cobalt) (AGPL-3.0) used by a
+self-hosted Discord downloader bot. Branch `custom` is based on cobalt 11.7.1
+(`a636575`) with these changes:
+
+- **TikTok cookies**: `tiktok` is an allowed service in `cookies.json`. When set,
+  the session cookie is sent with the post page and media requests, so posts that
+  need a logged-in account (e.g. age-restricted) can be downloaded.
+- **Stream fallback**: when the chunked `HEAD` probe fails or has no
+  `content-length`, the stream retries as a plain `GET` instead of failing.
+- **YouTube session server**: `POST` with an empty JSON body.
+- **Instagram**: sends `x-ig-app-id`, so logged-in requests are not challenged.
+
+## cookies.json
+
+```json
+{
+    "tiktok": ["sessionid=...; sid_tt=...; tt_chain_token=...; ttwid=...; msToken=..."]
+}
+```
+
+Use a secondary account. Never commit real cookies.
+
+## Image
+
+Push a `v<version>` tag (e.g. `v11.7.1-gdinizds.1`) and
+`.github/workflows/publish.yml` publishes `ghcr.io/gdinizds/cobalt:<version>`.
