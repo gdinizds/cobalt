@@ -7,6 +7,10 @@ self-hosted Discord downloader bot. Branch `custom` is based on cobalt 11.7.1
 - **TikTok cookies**: `tiktok` is an allowed service in `cookies.json`. When set,
   the session cookie is sent with the post page and media requests, so posts that
   need a logged-in account (e.g. age-restricted) can be downloaded.
+  TikTok's WAF answers logged-in requests that carry an outdated browser user agent
+  with a "Please wait..." challenge, so set `TIKTOK_USER_AGENT` to a current browser
+  (ideally the one the cookies came from). If the logged-in request is still
+  challenged or the session expired, the post is fetched again anonymously.
 - **Stream fallback**: when the chunked `HEAD` probe fails or has no
   `content-length`, the stream retries as a plain `GET` instead of failing.
 - **YouTube session server**: `POST` with an empty JSON body.
