@@ -12,6 +12,7 @@ const VALID_SERVICES = new Set([
     'instagram_bearer',
     'reddit',
     'twitter',
+    'tiktok',
     'youtube',
     'vimeo_bearer',
 ]);
