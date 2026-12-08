@@ -146,13 +146,36 @@ export default function instagram(obj) {
             dispatcher
         }).then(r => r.text()).catch(() => {});
 
-        let embedData = JSON.parse(data?.match(/"init",\[\],\[(.*?)\]\],/)[1]);
+        // instagram changes the embed page layout from time to time; a missing
+        // or unparsable "init" block must not abort the remaining fallbacks
+        const init = data?.match(/"init",\[\],\[(.*?)\]\],/)?.[1];
+        if (!init) return false;
 
-        if (!embedData || !embedData?.contextJSON) return false;
+        try {
+            const embedData = JSON.parse(init);
+            if (!embedData?.contextJSON) return false;
+            return JSON.parse(embedData.contextJSON);
+        } catch {
+            return false;
+        }
+    }
 
-        embedData = JSON.parse(embedData.contextJSON);
+    // same endpoint the web app uses; with a logged-in cookie it answers with
+    // the same item shape as the mobile api, and works when the mobile api
+    // refuses web session cookies ("something went wrong")
+    async function requestWebApi(mediaId, cookie) {
+        const mediaInfo = await fetch(`https://www.instagram.com/api/v1/media/${mediaId}/info/`, {
+            headers: {
+                ...commonHeaders,
+                'x-ig-www-claim': cookie?._wwwClaim || '0',
+                'x-csrftoken': cookie?.values()?.csrftoken,
+                'x-requested-with': 'XMLHttpRequest',
+                cookie
+            },
+            dispatcher
+        }).then(r => r.json()).catch(() => {});
 
-        return embedData;
+        return mediaInfo?.items?.[0];
     }
 
     async function getGQLParams(id, cookie) {
@@ -437,6 +460,9 @@ export default function instagram(obj) {
             // mobile api (no cookie, cookie)
             if (media_id && !hasData(data)) data = await requestMobileApi(media_id);
             if (media_id && cookie && !hasData(data)) data = await requestMobileApi(media_id, { cookie });
+
+            // web app api (cookie)
+            if (media_id && cookie && !hasData(data)) data = await requestWebApi(media_id, cookie);
 
             // html embed (no cookie, cookie)
             if (!hasData(data)) data = await requestHTML(id);
