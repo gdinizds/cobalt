@@ -77,3 +77,15 @@ export function isURL(input) {
         return false;
     }
 }
+
+export function createPostText({ title, description, author } = {}) {
+    const text = {};
+
+    for (const [key, value] of Object.entries({ title, description, author })) {
+        if (typeof value === "string" && value.trim()) {
+            text[key] = value.trim();
+        }
+    }
+
+    if (Object.keys(text).length) return text;
+}

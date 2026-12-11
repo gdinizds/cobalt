@@ -7,6 +7,7 @@ import { Innertube, Platform, Session } from "youtubei.js";
 import { env } from "../../config.js";
 import { getCookie } from "../cookie/manager.js";
 import { getYouTubeSession } from "../helpers/youtube-session.js";
+import { createPostText } from "../../misc/utils.js";
 
 // https://github.com/LuanRT/YouTube.js/pull/1052
 Platform.shim.eval = async (data) => {
@@ -536,6 +537,12 @@ export default async function (o) {
         fileMetadata.sublanguage = subtitles.language;
     }
 
+    const text = createPostText({
+        title: basicInfo.title,
+        description: basicInfo.short_description,
+        author: basicInfo.author,
+    });
+
     const filenameAttributes = {
         service: "youtube",
         id: o.id,
@@ -590,6 +597,7 @@ export default async function (o) {
 
             cover,
             cropCover: basicInfo.author.endsWith("- Topic"),
+            text,
         }
     }
 
@@ -634,7 +642,8 @@ export default async function (o) {
             filenameAttributes,
             fileMetadata,
             isHLS: useHLS,
-            originalRequest
+            originalRequest,
+            text,
         }
     }
 

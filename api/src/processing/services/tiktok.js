@@ -5,6 +5,7 @@ import { genericUserAgent } from "../../config.js";
 import { getCookie, updateCookie } from "../cookie/manager.js";
 import { createStream } from "../../stream/manage.js";
 import { convertLanguageCode } from "../../misc/language-codes.js";
+import { createPostText } from "../../misc/utils.js";
 
 const shortDomain = "https://vt.tiktok.com/";
 const rehydrationTag = '<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">';
@@ -88,6 +89,11 @@ export default async function(obj) {
         return { error: "fetch.empty" };
     }
 
+    const text = createPostText({
+        description: detail.desc,
+        author: detail.author?.uniqueId,
+    });
+
     let video, videoFilename, audioFilename, audio, images,
         filenameBase = `tiktok_${detail.author?.uniqueId}_${postId}`,
         bestAudio; // will get defaulted to m4a later on in match-action
@@ -134,7 +140,8 @@ export default async function(obj) {
             subtitles,
             fileMetadata,
             filename: videoFilename,
-            headers: { cookie }
+            headers: { cookie },
+            text,
         }
     }
 
@@ -144,7 +151,8 @@ export default async function(obj) {
             audioFilename: audioFilename,
             isAudioOnly: true,
             bestAudio,
-            headers: { cookie }
+            headers: { cookie },
+            text,
         }
     }
 
@@ -171,7 +179,8 @@ export default async function(obj) {
             audioFilename: audioFilename,
             isAudioOnly: true,
             bestAudio,
-            headers: { cookie }
+            headers: { cookie },
+            text,
         }
     }
 
@@ -181,7 +190,8 @@ export default async function(obj) {
             audioFilename: audioFilename,
             isAudioOnly: true,
             bestAudio,
-            headers: { cookie }
+            headers: { cookie },
+            text,
         }
     }
 

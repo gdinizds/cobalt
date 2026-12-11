@@ -318,7 +318,7 @@ export default async function({ host, patternMatch, params, authType }) {
             localProcessing = "preferred";
         }
 
-        return matchAction({
+        const response = matchAction({
             r,
             host,
             audioFormat: params.audioFormat,
@@ -331,7 +331,13 @@ export default async function({ host, patternMatch, params, authType }) {
             audioBitrate: params.audioBitrate,
             alwaysProxy: params.alwaysProxy || localProcessing === "forced",
             localProcessing,
-        })
+        });
+
+        if (r.text && response.status === 200) {
+            response.body.text = r.text;
+        }
+
+        return response;
     } catch {
         return createResponse("error", {
             code: "error.api.fetch.critical",

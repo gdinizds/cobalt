@@ -3,6 +3,7 @@ import { resolveRedirectingURL } from "../url.js";
 import { genericUserAgent } from "../../config.js";
 import { createStream } from "../../stream/manage.js";
 import { getCookie, updateCookie } from "../cookie/manager.js";
+import { createPostText } from "../../misc/utils.js";
 
 const commonHeaders = {
     "user-agent": genericUserAgent,
@@ -323,6 +324,23 @@ export default function instagram(obj) {
         return { error: "fetch.empty" };
     }
 
+    function extractText(data) {
+        const shortcodeMedia = data?.gql_data?.shortcode_media || data?.gql_data?.xdt_shortcode_media;
+
+        if (shortcodeMedia) {
+            return createPostText({
+                description: shortcodeMedia.edge_media_to_caption?.edges?.[0]?.node?.text
+                    ?? shortcodeMedia.caption?.text,
+                author: shortcodeMedia.owner?.username,
+            });
+        }
+
+        return createPostText({
+            description: data?.caption?.text,
+            author: data?.user?.username ?? data?.owner?.username,
+        });
+    }
+
     function extractOldPost(data, id, alwaysProxy) {
         const shortcodeMedia = data?.gql_data?.shortcode_media || data?.gql_data?.xdt_shortcode_media;
         const sidecar = shortcodeMedia?.edge_sidecar_to_children;
@@ -483,7 +501,10 @@ export default function instagram(obj) {
             result = extractNewPost(data, id, alwaysProxy)
         }
 
-        if (result) return result;
+        if (result) {
+            result.text = extractText(data);
+            return result;
+        }
         return { error: "fetch.empty" }
     }
 
@@ -526,12 +547,15 @@ export default function instagram(obj) {
         const item = media.items.find(m => m.pk === id);
         if (!item) return { error: "fetch.empty" };
 
+        const text = extractText(item);
+
         if (item.video_versions) {
             const video = item.video_versions.reduce((a, b) => a.width * a.height < b.width * b.height ? b : a)
             return {
                 urls: video.url,
                 filename: `instagram_${id}.mp4`,
-                audioFilename: `instagram_${id}_audio`
+                audioFilename: `instagram_${id}_audio`,
+                text,
             }
         }
 
@@ -540,6 +564,7 @@ export default function instagram(obj) {
                 urls: item.image_versions2.candidates[0].url,
                 isPhoto: true,
                 filename: `instagram_${id}.jpg`,
+                text,
             }
         }
 

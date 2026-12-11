@@ -103,6 +103,16 @@ the response will always be a JSON object containing the `status` key, which is 
 - `picker`: there are multiple items to choose from, a picker should be shown.
 - `error`: something went wrong, here's an error code.
 
+### text object
+successful responses (`tunnel`, `redirect`, `local-processing` and `picker`) include a `text` key
+when the service exposes the post's text. supported on instagram, tiktok, twitter and youtube.
+
+| key           | type     | value                                              |
+|:--------------|:---------|:---------------------------------------------------|
+| `title`       | `string` | title of the media (optional, youtube)             |
+| `description` | `string` | post caption, tweet text or video description (optional) |
+| `author`      | `string` | username of the author (optional)                  |
+
 ### tunnel/redirect response
 | key          | type     | value                                                      |
 |:-------------|:---------|:-----------------------------------------------------------|

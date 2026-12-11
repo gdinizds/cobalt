@@ -2,6 +2,7 @@ import HLS from "hls-parser";
 import { genericUserAgent } from "../../config.js";
 import { createStream } from "../../stream/manage.js";
 import { getCookie, updateCookie } from "../cookie/manager.js";
+import { createPostText } from "../../misc/utils.js";
 
 const graphqlURL = 'https://api.x.com/graphql/4Siu98E55GquhG52zHdY5w/TweetDetail';
 const tokenURL = 'https://api.x.com/1.1/guest/activate.json';
@@ -159,7 +160,23 @@ const parseCard = (cardOuter) => {
     return [card.media_entities[mediaId]];
 };
 
-const extractGraphqlMedia = async (thread, dispatcher, id, guestToken, cookie) => {
+const decodeEntities = (str) => str
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+
+const buildTweetText = ({ description, author, mediaLinks = [] } = {}) => {
+    if (typeof description === "string") {
+        for (const link of mediaLinks) {
+            if (link) description = description.split(link).join("");
+        }
+        description = decodeEntities(description);
+    }
+
+    return createPostText({ description, author });
+}
+
+const extractGraphqlMedia = async (thread, dispatcher, id, guestToken, cookie, out = {}) => {
     const addInsn = thread?.data?.threaded_conversation_with_injections_v2?.instructions?.find(
         insn => insn.type === 'TimelineAddEntries'
     );
@@ -184,7 +201,7 @@ const extractGraphqlMedia = async (thread, dispatcher, id, guestToken, cookie) =
             }
 
             const tweet = await requestTweet(dispatcher, id, guestToken, cookie).then(t => t.json());
-            return extractGraphqlMedia(tweet, dispatcher, id, guestToken);
+            return extractGraphqlMedia(tweet, dispatcher, id, guestToken, undefined, out);
         }
     }
 
@@ -199,6 +216,15 @@ const extractGraphqlMedia = async (thread, dispatcher, id, guestToken, cookie) =
         baseTweet = tweetResult.tweet.legacy;
         repostedTweet = baseTweet?.retweeted_status_result?.result.tweet.legacy.extended_entities;
     }
+
+    const tweetCore = tweetTypename === "TweetWithVisibilityResults" ? tweetResult.tweet : tweetResult;
+    const userResult = tweetCore?.core?.user_results?.result;
+
+    out.text = buildTweetText({
+        description: tweetCore?.note_tweet?.note_tweet_results?.result?.text || baseTweet?.full_text,
+        author: userResult?.core?.screen_name || userResult?.legacy?.screen_name,
+        mediaLinks: (baseTweet?.extended_entities?.media || baseTweet?.entities?.media || []).map(m => m.url),
+    });
 
     if (tweetResult.card?.legacy?.binding_values?.length) {
         return parseCard(tweetResult.card);
@@ -224,10 +250,13 @@ export default async function({ id, index, toGif, dispatcher, alwaysProxy, subti
     }
 
     let media;
+    const graphqlInfo = {};
     try {
         tweet = await tweet.json();
-        media = await extractGraphqlMedia(tweet, dispatcher, id, guestToken, cookie);
+        media = await extractGraphqlMedia(tweet, dispatcher, id, guestToken, cookie, graphqlInfo);
     } catch {}
+
+    let text = graphqlInfo.text;
 
     // if graphql requests fail, then resort to tweet embed api
     if (!media || 'error' in media) {
@@ -237,6 +266,17 @@ export default async function({ id, index, toGif, dispatcher, alwaysProxy, subti
 
             if (tweet?.card) {
                 media = parseCard(tweet.card);
+            }
+
+            if (tweet?.text) {
+                text = buildTweetText({
+                    description: tweet.text,
+                    author: tweet.user?.screen_name,
+                    mediaLinks: [
+                        ...(tweet.entities?.media || []).map(m => m.url),
+                        ...(tweet.mediaDetails || []).map(m => m.url),
+                    ],
+                });
             }
         } catch {}
 
@@ -297,7 +337,8 @@ export default async function({ id, index, toGif, dispatcher, alwaysProxy, subti
                     type: "proxy",
                     isPhoto: true,
                     filename: `twitter_${id}.${getFileExt(mediaItem.media_url_https)}`,
-                    urls: `${mediaItem.media_url_https}?name=4096x4096`
+                    urls: `${mediaItem.media_url_https}?name=4096x4096`,
+                    text,
                 }
             }
 
@@ -322,6 +363,7 @@ export default async function({ id, index, toGif, dispatcher, alwaysProxy, subti
                 isGif: mediaItem.type === "animated_gif",
                 subtitles,
                 fileMetadata,
+                text,
             }
         default:
             const proxyThumb = (url, i) =>
@@ -365,6 +407,6 @@ export default async function({ id, index, toGif, dispatcher, alwaysProxy, subti
                     thumb: proxyThumb(content.media_url_https, i),
                 }
             });
-            return { picker };
+            return { picker, text };
     }
 }

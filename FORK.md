@@ -15,6 +15,10 @@ self-hosted Discord downloader bot. Branch `custom` is based on cobalt 11.7.1
   `content-length`, the stream retries as a plain `GET` instead of failing.
 - **YouTube session server**: `POST` with an empty JSON body.
 - **Instagram**: sends `x-ig-app-id`, so logged-in requests are not challenged.
+- **Post text**: successful responses include `text: { title, description, author }`
+  with the post caption / tweet text / video description, for Instagram, TikTok,
+  Twitter and YouTube. Fields are omitted when empty, and `text` is omitted when
+  there is nothing to return.
 
 ## cookies.json
 
