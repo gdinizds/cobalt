@@ -1,12 +1,13 @@
 import HLS from "hls-parser";
 import ivm from "isolated-vm";
 
-import { fetch, Request } from "undici";
+import { fetch, Headers, Request } from "undici";
 import { Innertube, Platform, Session } from "youtubei.js";
 
 import { env } from "../../config.js";
 import { getCookie } from "../cookie/manager.js";
 import { getYouTubeSession } from "../helpers/youtube-session.js";
+import { createPostText } from "../../misc/utils.js";
 
 // https://github.com/LuanRT/YouTube.js/pull/1052
 Platform.shim.eval = async (data) => {
@@ -57,7 +58,52 @@ const hlsCodecList = {
     }
 }
 
-const clientsWithNoCipher = ['IOS', 'ANDROID', 'YTSTUDIO_ANDROID', 'YTMUSIC_ANDROID'];
+const clientsWithNoCipher = ['VISIONOS', 'IOS', 'ANDROID', 'YTSTUDIO_ANDROID', 'YTMUSIC_ANDROID'];
+
+// youtube blocks IOS media past ~32 MB (403) on some videos unless it gets a po token.
+// VISIONOS has no such limit, but youtubei.js doesn't know this client, so the player
+// request is made as IOS and rewritten right before it's sent.
+const visionOS = {
+    nameId: "101",
+    client: {
+        clientName: "VISIONOS",
+        clientVersion: "1.02",
+        deviceMake: "Apple",
+        deviceModel: "RealityDevice17,1",
+        userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        osName: "visionOS",
+        osVersion: "26.5.23O471",
+    }
+}
+
+const toVisionOSRequest = (init) => {
+    const payload = JSON.parse(init.body);
+    const { hl, gl, visitorData } = payload.context.client;
+
+    payload.context.client = { hl, gl, visitorData, ...visionOS.client };
+    // the token belongs to a web session
+    delete payload.serviceIntegrityDimensions;
+
+    const headers = new Headers(init.headers);
+    headers.set("User-Agent", visionOS.client.userAgent);
+    headers.set("X-Youtube-Client-Name", visionOS.nameId);
+    headers.set("X-Youtube-Client-Version", visionOS.client.clientVersion);
+    // this client doesn't support accounts
+    headers.delete("Cookie");
+    headers.delete("Authorization");
+
+    return { ...init, headers, body: JSON.stringify(payload) };
+}
+
+// errors that may be specific to one client, so another one is worth a try
+const clientErrors = new Set([
+    "fetch.fail",
+    "content.video.unavailable",
+    "youtube.api_error",
+    "youtube.login",
+    "youtube.no_matching_format",
+    "youtube.drm",
+]);
 
 const videoQualities = [144, 240, 360, 480, 720, 1080, 1440, 2160, 4320];
 
@@ -188,6 +234,19 @@ const getSubtitles = async (info, dispatcher, subtitleLang) => {
 }
 
 export default async function (o) {
+    // explicit client (e.g. refreshing the urls of a running tunnel), HLS & subtitles
+    // are left as is: the latter two are only reliable on IOS
+    if (o.innertubeClient || env.customInnertubeClient || o.youtubeHLS || o.subtitleLang) {
+        return extract(o);
+    }
+
+    const result = await extract({ ...o, innertubeClient: "VISIONOS" })
+                            .catch(() => ({ error: "fetch.fail" }));
+
+    return clientErrors.has(result.error) ? extract(o) : result;
+}
+
+async function extract(o) {
     const quality = o.quality === "max" ? 9000 : Number(o.quality);
 
     let useHLS = o.youtubeHLS;
@@ -242,8 +301,11 @@ export default async function (o) {
                     ? input : undefined
                 );
 
+                const isVisionOS = innertubeClient === "VISIONOS"
+                                    && url.pathname.endsWith("/v1/player");
+
                 return fetch(request, {
-                    ...init,
+                    ...(isVisionOS ? toVisionOSRequest(init) : init),
                     dispatcher: o.dispatcher
                 });
             },
@@ -261,7 +323,9 @@ export default async function (o) {
 
     let info;
     try {
-        info = await yt.getBasicInfo(o.id, { client: innertubeClient });
+        info = await yt.getBasicInfo(o.id, {
+            client: innertubeClient === "VISIONOS" ? "IOS" : innertubeClient
+        });
     } catch (e) {
         if (e?.info) {
             let errorInfo;
@@ -536,6 +600,12 @@ export default async function (o) {
         fileMetadata.sublanguage = subtitles.language;
     }
 
+    const text = createPostText({
+        title: basicInfo.title,
+        description: basicInfo.short_description,
+        author: basicInfo.author,
+    });
+
     const filenameAttributes = {
         service: "youtube",
         id: o.id,
@@ -590,6 +660,7 @@ export default async function (o) {
 
             cover,
             cropCover: basicInfo.author.endsWith("- Topic"),
+            text,
         }
     }
 
@@ -634,7 +705,8 @@ export default async function (o) {
             filenameAttributes,
             fileMetadata,
             isHLS: useHLS,
-            originalRequest
+            originalRequest,
+            text,
         }
     }
 

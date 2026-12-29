@@ -63,6 +63,19 @@ const render = async (res, streamInfo, ffargs, estimateMultiplier) => {
         urls.map(destroyInternalStream)
     );
 
+    // ffmpeg finishes the file normally when its input is cut short, so without this
+    // the client would get an empty or truncated file that looks like a success
+    streamInfo.onFail = () => {
+        if (res.headersSent) {
+            res.destroy();
+        } else if (!res.writableEnded) {
+            res.removeHeader('Content-Disposition');
+            res.removeHeader('Estimated-Content-Length');
+            res.sendStatus(502);
+        }
+        shutdown();
+    }
+
     try {
         const args = [
             '-loglevel', '-8',

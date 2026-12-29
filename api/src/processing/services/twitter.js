@@ -2,9 +2,12 @@ import HLS from "hls-parser";
 import { genericUserAgent } from "../../config.js";
 import { createStream } from "../../stream/manage.js";
 import { getCookie, updateCookie } from "../cookie/manager.js";
+import { createPostText } from "../../misc/utils.js";
 
-const graphqlURL = 'https://api.x.com/graphql/4Siu98E55GquhG52zHdY5w/TweetDetail';
-const tokenURL = 'https://api.x.com/1.1/guest/activate.json';
+// api.x.com sits behind a cloudflare rule that rejects node's TLS fingerprint
+// when paired with a browser user-agent; api.twitter.com serves the same api
+const graphqlURL = 'https://api.twitter.com/graphql/4Siu98E55GquhG52zHdY5w/TweetDetail';
+const tokenURL = 'https://api.twitter.com/1.1/guest/activate.json';
 
 const tweetFeatures = JSON.stringify({"rweb_video_screen_enabled":false,"payments_enabled":false,"rweb_xchat_enabled":false,"profile_label_improvements_pcf_label_in_post_enabled":true,"rweb_tipjar_consumption_enabled":true,"verified_phone_label_enabled":false,"creator_subscriptions_tweet_preview_api_enabled":true,"responsive_web_graphql_timeline_navigation_enabled":true,"responsive_web_graphql_skip_user_profile_image_extensions_enabled":false,"premium_content_api_read_enabled":false,"communities_web_enable_tweet_community_results_fetch":true,"c9s_tweet_anatomy_moderator_badge_enabled":true,"responsive_web_grok_analyze_button_fetch_trends_enabled":false,"responsive_web_grok_analyze_post_followups_enabled":true,"responsive_web_jetfuel_frame":true,"responsive_web_grok_share_attachment_enabled":true,"articles_preview_enabled":true,"responsive_web_edit_tweet_api_enabled":true,"graphql_is_translatable_rweb_tweet_is_translatable_enabled":true,"view_counts_everywhere_api_enabled":true,"longform_notetweets_consumption_enabled":true,"responsive_web_twitter_article_tweet_consumption_enabled":true,"tweet_awards_web_tipping_enabled":false,"responsive_web_grok_show_grok_translated_post":false,"responsive_web_grok_analysis_button_from_backend":true,"creator_subscriptions_quote_tweet_preview_enabled":false,"freedom_of_speech_not_reach_fetch_enabled":true,"standardized_nudges_misinfo":true,"tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled":true,"longform_notetweets_rich_text_read_enabled":true,"longform_notetweets_inline_media_enabled":true,"responsive_web_grok_image_annotation_enabled":true,"responsive_web_grok_imagine_annotation_enabled":true,"responsive_web_grok_community_note_auto_translation_is_enabled":false,"responsive_web_enhance_cards_enabled":false});
 
@@ -159,7 +162,23 @@ const parseCard = (cardOuter) => {
     return [card.media_entities[mediaId]];
 };
 
-const extractGraphqlMedia = async (thread, dispatcher, id, guestToken, cookie) => {
+const decodeEntities = (str) => str
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+
+const buildTweetText = ({ description, author, mediaLinks = [] } = {}) => {
+    if (typeof description === "string") {
+        for (const link of mediaLinks) {
+            if (link) description = description.split(link).join("");
+        }
+        description = decodeEntities(description);
+    }
+
+    return createPostText({ description, author });
+}
+
+const extractGraphqlMedia = async (thread, dispatcher, id, guestToken, cookie, out = {}) => {
     const addInsn = thread?.data?.threaded_conversation_with_injections_v2?.instructions?.find(
         insn => insn.type === 'TimelineAddEntries'
     );
@@ -184,7 +203,7 @@ const extractGraphqlMedia = async (thread, dispatcher, id, guestToken, cookie) =
             }
 
             const tweet = await requestTweet(dispatcher, id, guestToken, cookie).then(t => t.json());
-            return extractGraphqlMedia(tweet, dispatcher, id, guestToken);
+            return extractGraphqlMedia(tweet, dispatcher, id, guestToken, undefined, out);
         }
     }
 
@@ -199,6 +218,15 @@ const extractGraphqlMedia = async (thread, dispatcher, id, guestToken, cookie) =
         baseTweet = tweetResult.tweet.legacy;
         repostedTweet = baseTweet?.retweeted_status_result?.result.tweet.legacy.extended_entities;
     }
+
+    const tweetCore = tweetTypename === "TweetWithVisibilityResults" ? tweetResult.tweet : tweetResult;
+    const userResult = tweetCore?.core?.user_results?.result;
+
+    out.text = buildTweetText({
+        description: tweetCore?.note_tweet?.note_tweet_results?.result?.text || baseTweet?.full_text,
+        author: userResult?.core?.screen_name || userResult?.legacy?.screen_name,
+        mediaLinks: (baseTweet?.extended_entities?.media || baseTweet?.entities?.media || []).map(m => m.url),
+    });
 
     if (tweetResult.card?.legacy?.binding_values?.length) {
         return parseCard(tweetResult.card);
@@ -224,10 +252,13 @@ export default async function({ id, index, toGif, dispatcher, alwaysProxy, subti
     }
 
     let media;
+    const graphqlInfo = {};
     try {
         tweet = await tweet.json();
-        media = await extractGraphqlMedia(tweet, dispatcher, id, guestToken, cookie);
+        media = await extractGraphqlMedia(tweet, dispatcher, id, guestToken, cookie, graphqlInfo);
     } catch {}
+
+    let text = graphqlInfo.text;
 
     // if graphql requests fail, then resort to tweet embed api
     if (!media || 'error' in media) {
@@ -237,6 +268,17 @@ export default async function({ id, index, toGif, dispatcher, alwaysProxy, subti
 
             if (tweet?.card) {
                 media = parseCard(tweet.card);
+            }
+
+            if (tweet?.text) {
+                text = buildTweetText({
+                    description: tweet.text,
+                    author: tweet.user?.screen_name,
+                    mediaLinks: [
+                        ...(tweet.entities?.media || []).map(m => m.url),
+                        ...(tweet.mediaDetails || []).map(m => m.url),
+                    ],
+                });
             }
         } catch {}
 
@@ -297,7 +339,8 @@ export default async function({ id, index, toGif, dispatcher, alwaysProxy, subti
                     type: "proxy",
                     isPhoto: true,
                     filename: `twitter_${id}.${getFileExt(mediaItem.media_url_https)}`,
-                    urls: `${mediaItem.media_url_https}?name=4096x4096`
+                    urls: `${mediaItem.media_url_https}?name=4096x4096`,
+                    text,
                 }
             }
 
@@ -322,6 +365,7 @@ export default async function({ id, index, toGif, dispatcher, alwaysProxy, subti
                 isGif: mediaItem.type === "animated_gif",
                 subtitles,
                 fileMetadata,
+                text,
             }
         default:
             const proxyThumb = (url, i) =>
@@ -365,6 +409,6 @@ export default async function({ id, index, toGif, dispatcher, alwaysProxy, subti
                     thumb: proxyThumb(content.media_url_https, i),
                 }
             });
-            return { picker };
+            return { picker, text };
     }
 }

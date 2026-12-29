@@ -2,14 +2,33 @@ import Cookie from "../cookie/cookie.js";
 
 import { extract, normalizeURL } from "../url.js";
 import { genericUserAgent } from "../../config.js";
-import { updateCookie } from "../cookie/manager.js";
+import { getCookie, updateCookie } from "../cookie/manager.js";
 import { createStream } from "../../stream/manage.js";
 import { convertLanguageCode } from "../../misc/language-codes.js";
+import { createPostText } from "../../misc/utils.js";
 
 const shortDomain = "https://vt.tiktok.com/";
+const rehydrationTag = '<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">';
+
+// TikTok's WAF challenges logged-in requests that come with an outdated browser
+// user agent, so the session can use the user agent of the browser it came from.
+const sessionUserAgent = process.env.TIKTOK_USER_AGENT || genericUserAgent;
+
+const fetchPost = async (postId, cookie, userAgent) => {
+    const res = await fetch(`https://www.tiktok.com/@i/video/${postId}`, {
+        headers: {
+            "user-agent": userAgent,
+            cookie,
+        }
+    });
+    updateCookie(cookie, res.headers);
+    return res.text();
+}
 
 export default async function(obj) {
-    const cookie = new Cookie({});
+    // use the logged-in session from cookies.json when present (age-restricted posts)
+    const sessionCookie = getCookie("tiktok");
+    let cookie = sessionCookie ?? new Cookie({});
     let postId = obj.postId;
 
     if (!postId) {
@@ -33,20 +52,18 @@ export default async function(obj) {
     if (!postId) return { error: "fetch.short_link" };
 
     // should always be /video/, even for photos
-    const res = await fetch(`https://www.tiktok.com/@i/video/${postId}`, {
-        headers: {
-            "user-agent": genericUserAgent,
-            cookie,
-        }
-    })
-    updateCookie(cookie, res.headers);
+    let html = await fetchPost(postId, cookie, sessionCookie ? sessionUserAgent : genericUserAgent);
 
-    const html = await res.text();
+    // a challenged or expired session must not be worse than no session at all
+    if (sessionCookie && !html.includes(rehydrationTag)) {
+        cookie = new Cookie({});
+        html = await fetchPost(postId, cookie, genericUserAgent);
+    }
 
     let detail;
     try {
         const json = html
-            .split('<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">')[1]
+            .split(rehydrationTag)[1]
             .split('</script>')[0];
 
         const data = JSON.parse(json);
@@ -71,6 +88,11 @@ export default async function(obj) {
     if (!detail.author) {
         return { error: "fetch.empty" };
     }
+
+    const text = createPostText({
+        description: detail.desc,
+        author: detail.author?.uniqueId,
+    });
 
     let video, videoFilename, audioFilename, audio, images,
         filenameBase = `tiktok_${detail.author?.uniqueId}_${postId}`,
@@ -118,7 +140,8 @@ export default async function(obj) {
             subtitles,
             fileMetadata,
             filename: videoFilename,
-            headers: { cookie }
+            headers: { cookie },
+            text,
         }
     }
 
@@ -128,7 +151,8 @@ export default async function(obj) {
             audioFilename: audioFilename,
             isAudioOnly: true,
             bestAudio,
-            headers: { cookie }
+            headers: { cookie },
+            text,
         }
     }
 
@@ -155,7 +179,8 @@ export default async function(obj) {
             audioFilename: audioFilename,
             isAudioOnly: true,
             bestAudio,
-            headers: { cookie }
+            headers: { cookie },
+            text,
         }
     }
 
@@ -165,7 +190,8 @@ export default async function(obj) {
             audioFilename: audioFilename,
             isAudioOnly: true,
             bestAudio,
-            headers: { cookie }
+            headers: { cookie },
+            text,
         }
     }
 

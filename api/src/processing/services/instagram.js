@@ -3,6 +3,7 @@ import { resolveRedirectingURL } from "../url.js";
 import { genericUserAgent } from "../../config.js";
 import { createStream } from "../../stream/manage.js";
 import { getCookie, updateCookie } from "../cookie/manager.js";
+import { createPostText } from "../../misc/utils.js";
 
 const commonHeaders = {
     "user-agent": genericUserAgent,
@@ -15,6 +16,8 @@ const mobileHeaders = {
     "x-ig-app-locale": "en_US",
     "x-ig-device-locale": "en_US",
     "x-ig-mapped-locale": "en_US",
+    // without the app id Instagram answers logged-in requests with challenge_required
+    "x-ig-app-id": "936619743392459",
     "user-agent": "Instagram 275.0.0.27.98 Android (33/13; 280dpi; 720x1423; Xiaomi; Redmi 7; onclite; qcom; en_US; 458229237)",
     "accept-language": "en-US",
     "x-fb-http-engine": "Liger",
@@ -144,13 +147,36 @@ export default function instagram(obj) {
             dispatcher
         }).then(r => r.text()).catch(() => {});
 
-        let embedData = JSON.parse(data?.match(/"init",\[\],\[(.*?)\]\],/)[1]);
+        // instagram changes the embed page layout from time to time; a missing
+        // or unparsable "init" block must not abort the remaining fallbacks
+        const init = data?.match(/"init",\[\],\[(.*?)\]\],/)?.[1];
+        if (!init) return false;
 
-        if (!embedData || !embedData?.contextJSON) return false;
+        try {
+            const embedData = JSON.parse(init);
+            if (!embedData?.contextJSON) return false;
+            return JSON.parse(embedData.contextJSON);
+        } catch {
+            return false;
+        }
+    }
 
-        embedData = JSON.parse(embedData.contextJSON);
+    // same endpoint the web app uses; with a logged-in cookie it answers with
+    // the same item shape as the mobile api, and works when the mobile api
+    // refuses web session cookies ("something went wrong")
+    async function requestWebApi(mediaId, cookie) {
+        const mediaInfo = await fetch(`https://www.instagram.com/api/v1/media/${mediaId}/info/`, {
+            headers: {
+                ...commonHeaders,
+                'x-ig-www-claim': cookie?._wwwClaim || '0',
+                'x-csrftoken': cookie?.values()?.csrftoken,
+                'x-requested-with': 'XMLHttpRequest',
+                cookie
+            },
+            dispatcher
+        }).then(r => r.json()).catch(() => {});
 
-        return embedData;
+        return mediaInfo?.items?.[0];
     }
 
     async function getGQLParams(id, cookie) {
@@ -298,6 +324,23 @@ export default function instagram(obj) {
         return { error: "fetch.empty" };
     }
 
+    function extractText(data) {
+        const shortcodeMedia = data?.gql_data?.shortcode_media || data?.gql_data?.xdt_shortcode_media;
+
+        if (shortcodeMedia) {
+            return createPostText({
+                description: shortcodeMedia.edge_media_to_caption?.edges?.[0]?.node?.text
+                    ?? shortcodeMedia.caption?.text,
+                author: shortcodeMedia.owner?.username,
+            });
+        }
+
+        return createPostText({
+            description: data?.caption?.text,
+            author: data?.user?.username ?? data?.owner?.username,
+        });
+    }
+
     function extractOldPost(data, id, alwaysProxy) {
         const shortcodeMedia = data?.gql_data?.shortcode_media || data?.gql_data?.xdt_shortcode_media;
         const sidecar = shortcodeMedia?.edge_sidecar_to_children;
@@ -436,6 +479,9 @@ export default function instagram(obj) {
             if (media_id && !hasData(data)) data = await requestMobileApi(media_id);
             if (media_id && cookie && !hasData(data)) data = await requestMobileApi(media_id, { cookie });
 
+            // web app api (cookie)
+            if (media_id && cookie && !hasData(data)) data = await requestWebApi(media_id, cookie);
+
             // html embed (no cookie, cookie)
             if (!hasData(data)) data = await requestHTML(id);
             if (!hasData(data) && cookie) data = await requestHTML(id, cookie);
@@ -455,7 +501,10 @@ export default function instagram(obj) {
             result = extractNewPost(data, id, alwaysProxy)
         }
 
-        if (result) return result;
+        if (result) {
+            result.text = extractText(data);
+            return result;
+        }
         return { error: "fetch.empty" }
     }
 
@@ -498,12 +547,15 @@ export default function instagram(obj) {
         const item = media.items.find(m => m.pk === id);
         if (!item) return { error: "fetch.empty" };
 
+        const text = extractText(item);
+
         if (item.video_versions) {
             const video = item.video_versions.reduce((a, b) => a.width * a.height < b.width * b.height ? b : a)
             return {
                 urls: video.url,
                 filename: `instagram_${id}.mp4`,
-                audioFilename: `instagram_${id}_audio`
+                audioFilename: `instagram_${id}_audio`,
+                text,
             }
         }
 
@@ -512,6 +564,7 @@ export default function instagram(obj) {
                 urls: item.image_versions2.candidates[0].url,
                 isPhoto: true,
                 filename: `instagram_${id}.jpg`,
+                text,
             }
         }
 
