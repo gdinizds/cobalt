@@ -167,7 +167,8 @@ export function createInternalStream(url, obj = {}, isSubtitles) {
         controller,
         dispatcher,
         isHLS: obj.isHLS,
-        transplant: obj.transplant
+        transplant: obj.transplant,
+        onFail: () => obj.onFail?.()
     });
 
     let streamLink = new URL('/itunnel', `http://127.0.0.1:${env.tunnelPort}`);

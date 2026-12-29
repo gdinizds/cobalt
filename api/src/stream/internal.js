@@ -8,6 +8,27 @@ const min = (a, b) => a < b ? a : b;
 
 const serviceNeedsChunks = new Set(["youtube", "vk"]);
 
+// some youtube urls answer HEAD (and full GET) with 403, but do serve small ranges
+async function probeSizeWithRange(streamInfo) {
+    try {
+        const probe = await request(streamInfo.url, {
+            headers: {
+                ...getHeaders(streamInfo.service),
+                Range: "bytes=0-0"
+            },
+            dispatcher: streamInfo.dispatcher,
+            signal: streamInfo.controller.signal,
+            maxRedirections: 4
+        });
+        await probe.body.dump();
+
+        const size = String(probe.headers["content-range"]).match(/\/(\d+)$/)?.[1];
+        if (probe.statusCode === 206 && size) {
+            return { size, type: probe.headers["content-type"] };
+        }
+    } catch {}
+}
+
 async function* readChunks(streamInfo, size) {
     let read = 0n, chunksSinceTransplant = 0;
     while (read < size) {
@@ -33,13 +54,18 @@ async function* readChunks(streamInfo, size) {
             } catch {}
         }
 
+        if (chunk.statusCode < 200 || chunk.statusCode > 299) {
+            await chunk.body.dump();
+            throw new Error(`chunk at ${read}/${size} failed with status ${chunk.statusCode}`);
+        }
+
         chunksSinceTransplant++;
 
         const expected = min(CHUNK_SIZE, size - read);
         const received = BigInt(chunk.headers['content-length']);
 
         if (received < expected / 2n) {
-            closeRequest(streamInfo.controller);
+            throw new Error(`chunk at ${read}/${size} is too short`);
         }
 
         for await (const data of chunk.body) {
@@ -55,7 +81,7 @@ async function handleChunkedStream(streamInfo, res) {
     const cleanup = () => (res.end(), closeRequest(streamInfo.controller));
 
     try {
-        let req, attempts = 3;
+        let req, probe, attempts = 3;
         while (attempts--) {
             req = await fetch(streamInfo.url, {
                 headers: getHeaders(streamInfo.service),
@@ -65,6 +91,11 @@ async function handleChunkedStream(streamInfo, res) {
             });
 
             streamInfo.url = req.url;
+            if (req.status === 403) {
+                probe = await probeSizeWithRange(streamInfo);
+                if (probe) break;
+            }
+
             if (req.status === 403 && streamInfo.transplant) {
                 try {
                     await streamInfo.transplant(streamInfo.dispatcher);
@@ -74,10 +105,10 @@ async function handleChunkedStream(streamInfo, res) {
             } else break;
         }
 
-        const contentLength = req.headers.get('content-length');
+        const contentLength = probe?.size ?? req.headers.get('content-length');
         const size = contentLength ? BigInt(contentLength) : 0n;
 
-        if (req.status !== 200 || !size) {
+        if ((req.status !== 200 && !probe) || !size) {
             streamInfo.chunkedFallback = true;
             console.warn(`[cobalt] ${streamInfo.service} HEAD fallback: status=${req.status} contentLength=${contentLength || "unknown"}`);
             return handleGenericStream(streamInfo, res);
@@ -94,10 +125,16 @@ async function handleChunkedStream(streamInfo, res) {
 
         const stream = Readable.from(generator);
 
-        for (const headerName of ['content-type', 'content-length']) {
-            const headerValue = req.headers.get(headerName);
-            if (headerValue) res.setHeader(headerName, headerValue);
-        }
+        const contentType = probe?.type ?? req.headers.get('content-type');
+        if (contentType) res.setHeader('content-type', contentType);
+        res.setHeader('content-length', contentLength);
+
+        // must be attached before pipe(), whose own handler ends the response
+        stream.on('error', (e) => {
+            if (signal.aborted) return;
+            console.warn(`[cobalt] ${streamInfo.service} stream interrupted: ${e.message}`);
+            streamInfo.onFail?.();
+        });
 
         pipe(stream, res, cleanup);
     } catch {
@@ -145,6 +182,7 @@ async function handleGenericStream(streamInfo, res) {
         }
 
         if (fileResponse.statusCode < 200 || fileResponse.statusCode > 299) {
+            if (streamInfo.chunkedFallback) streamInfo.onFail?.();
             return cleanup();
         }
 
@@ -154,8 +192,9 @@ async function handleGenericStream(streamInfo, res) {
             pipe(fileResponse.body, res, cleanup);
         }
     } catch {
-        if (streamInfo.chunkedFallback && !res.headersSent) {
-            res.status(502);
+        if (streamInfo.chunkedFallback) {
+            if (!signal.aborted) streamInfo.onFail?.();
+            if (!res.headersSent) res.status(502);
         }
         closeRequest(streamInfo.controller);
         cleanup();
